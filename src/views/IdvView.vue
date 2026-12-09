@@ -9,6 +9,11 @@ import { tournament, team, schedule, reports } from '@/data/idv'
         <div class="page-hero-icon">🎭</div>
         <h1>{{ tournament.name }}</h1>
         <p class="page-hero-sub">{{ tournament.intro }}</p>
+        <div style="margin-top: 22px">
+          <a :href="tournament.officialSite" target="_blank" rel="noopener" class="btn-px">
+            🌐 访问联合官网
+          </a>
+        </div>
       </div>
     </section>
 
@@ -21,7 +26,7 @@ import { tournament, team, schedule, reports } from '@/data/idv'
     <section class="section">
       <div class="container">
         <h2 class="sec-title">SQUAD · <span class="cn">{{ team.name }} 阵容</span></h2>
-        <p class="muted" style="margin-bottom: 18px">战队口号：<span class="glow-pink">{{ team.slogan }}</span></p>
+        <p class="muted" style="margin-bottom: 18px">赛季：<span class="glow-pink">{{ team.slogan }}</span></p>
         <div class="grid-auto">
           <div v-for="(m, i) in team.members" :key="m.character" class="card team-card">
             <span class="member-level">{{ m.level }}</span>

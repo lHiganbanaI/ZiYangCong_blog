@@ -10,62 +10,94 @@ import {
   LINE_BRAND_OPTIONS,
 } from '@/data/stringing'
 import { loadRecords, saveRecords, clearRecords, hasLocalData, exportRecords } from '@/utils/storage'
+import {
+  cloudEnabled,
+  fetchStringing,
+  insertStringing,
+  updateStringing,
+  deleteStringing,
+  fetchInventory,
+  updateInventory,
+} from '@/utils/cloud'
 
-// ---------- 球线库存 ----------
-const inventoryTotal = computed(() =>
-  lineInventory.reduce((sum, i) => sum + (Number(i.stock) || 0), 0)
-)
-const inventoryBrands = computed(() => [...new Set(lineInventory.map((i) => i.brand))])
-const maxStock = computed(() => Math.max(...lineInventory.map((i) => Number(i.stock) || 0), 1))
-const lowStock = computed(() => lineInventory.filter((i) => (Number(i.stock) || 0) <= 1))
-const currentLineBrand = ref('全部')
-const filteredInventory = computed(() =>
-  currentLineBrand.value === '全部'
-    ? lineInventory
-    : lineInventory.filter((i) => i.brand === currentLineBrand.value)
-)
-const stockPercent = (item) => Math.round(((Number(item.stock) || 0) / maxStock.value) * 100)
+// ---------- 转成响应式，支持页面内增删改 ----------
+// 优先：云端数据 → 本地保存的数据 → 源码默认数据
+const records = reactive(rawRecords.map((r, i) => ({ ...r, id: undefined, _key: 'seed-' + i })))
+const inventory = reactive(lineInventory.map((it, i) => ({ ...it, id: undefined, _key: 'inv-' + i })))
 
-// 转成响应式，支持页面内增删改
-// 优先使用本地保存的数据，没有则用 src/data/stringing.js 的默认数据
-const records = reactive(rawRecords.map((r) => ({ ...r })))
-
-// ---------- 本地持久化 ----------
-const savedSnack = ref('')          // 保存提示文字
-const hasLocal = ref(false)         // 是否有本地修改
+// ---------- 存储状态 ----------
+const savedSnack = ref('')
+const syncMode = ref('本机')      // '云端' | '本机'
+const syncing = ref(false)
+const hasLocal = ref(false)
 let snackTimer = null
-let loading = true                  // 初始加载期间不保存
+let loading = true
 
 function flash(msg) {
   savedSnack.value = msg
   clearTimeout(snackTimer)
-  snackTimer = setTimeout(() => (savedSnack.value = ''), 2200)
+  snackTimer = setTimeout(() => (savedSnack.value = ''), 2400)
 }
 
-// 每次 records 变化就存到本地
+// 库存统计改为基于响应式数据
+const inventoryTotal = computed(() =>
+  inventory.reduce((sum, i) => sum + (Number(i.stock) || 0), 0)
+)
+const inventoryBrands = computed(() => [...new Set(inventory.map((i) => i.brand))])
+const maxStock = computed(() => Math.max(...inventory.map((i) => Number(i.stock) || 0), 1))
+const lowStock = computed(() => inventory.filter((i) => (Number(i.stock) || 0) <= 1))
+const currentLineBrand = ref('全部')
+const filteredInventory = computed(() =>
+  currentLineBrand.value === '全部'
+    ? inventory
+    : inventory.filter((i) => i.brand === currentLineBrand.value)
+)
+const stockPercent = (item) => Math.round(((Number(item.stock) || 0) / maxStock.value) * 100)
+
+// 监听变化 → 本地备份（云端模式下作为离线兜底）
 watch(
   records,
   (val) => {
     if (loading) return
-    if (saveRecords(JSON.parse(JSON.stringify(val)))) {
-      hasLocal.value = true
-      flash('✓ 已保存到本机')
-    } else {
-      flash('✗ 保存失败')
-    }
+    if (saveRecords(JSON.parse(JSON.stringify(val)))) hasLocal.value = true
   },
   { deep: true }
 )
 
-onMounted(() => {
-  const saved = loadRecords()
-  if (saved && saved.length) {
-    records.splice(0, records.length, ...saved)
-    hasLocal.value = true
+// ---------- 初始化加载 ----------
+onMounted(async () => {
+  if (cloudEnabled) {
+    syncing.value = true
+    try {
+      const [rows, inv] = await Promise.all([fetchStringing(), fetchInventory()])
+      if (rows.length) {
+        records.splice(0, records.length, ...rows)
+      }
+      if (inv.length) {
+        inventory.splice(0, inventory.length, ...inv)
+      }
+      syncMode.value = '云端'
+    } catch (e) {
+      console.warn('[cloud] 云端加载失败，回退本地', e)
+      flash('⚠ 云端连接失败，使用本机数据')
+      syncMode.value = '本机'
+      loadLocal()
+    }
+    syncing.value = false
+  } else {
+    syncMode.value = '本机'
+    loadLocal()
   }
-  // 等这一轮渲染完成再开启保存监听
   setTimeout(() => (loading = false), 0)
 })
+
+function loadLocal() {
+  const saved = loadRecords()
+  if (saved && saved.length) {
+    records.splice(0, records.length, ...saved.map((r, i) => ({ ...r, _key: 'local-' + i })))
+    hasLocal.value = true
+  }
+}
 
 // 恢复默认数据
 function resetToDefault() {
@@ -181,27 +213,92 @@ function brandPicked() {
   if (!editing.value.lineBrand) editing.value.lineBrand = guessBrand(editing.value.line, 'line')
 }
 
-function saveEdit() {
+async function saveEdit() {
   if (!editing.value) return
   autoBrand()
   const data = { ...editing.value }
   if (!data.owner) data.owner = ''
-  if (editIndex.value >= 0) {
+
+  const isEdit = editIndex.value >= 0
+
+  // 云端模式：直接写数据库
+  if (cloudEnabled && syncMode.value === '云端') {
+    syncing.value = true
+    try {
+      if (isEdit && data.id) {
+        const saved = await updateStringing(data.id, data)
+        records[editIndex.value] = saved
+      } else {
+        const saved = await insertStringing(data)
+        records.unshift(saved)
+      }
+      flash('☁️ 已同步到云端')
+      closeEdit()
+    } catch (e) {
+      console.error(e)
+      flash('✗ 云端保存失败：' + e.message.slice(0, 40))
+    } finally {
+      syncing.value = false
+    }
+    return
+  }
+
+  // 本机模式
+  if (isEdit) {
     records[editIndex.value] = data
   } else {
     records.unshift(data)
   }
+  flash('✓ 已保存到本机')
   closeEdit()
 }
 
 function askDelete(i) {
   confirmDelete.value = i
 }
-function doDelete() {
-  if (confirmDelete.value >= 0) {
-    records.splice(confirmDelete.value, 1)
+async function doDelete() {
+  const i = confirmDelete.value
+  if (i < 0) return
+  const target = records[i]
+
+  if (cloudEnabled && syncMode.value === '云端' && target?.id) {
+    syncing.value = true
+    try {
+      await deleteStringing(target.id)
+      records.splice(i, 1)
+      flash('☁️ 已从云端删除')
+    } catch (e) {
+      console.error(e)
+      flash('✗ 云端删除失败')
+    } finally {
+      syncing.value = false
+    }
+  } else {
+    records.splice(i, 1)
+    flash('✓ 已删除')
   }
   confirmDelete.value = -1
+}
+
+// ---------- 库存数量调整（云端同步） ----------
+async function changeStock(item, delta) {
+  const next = Math.max(0, (Number(item.stock) || 0) + delta)
+  if (next === Number(item.stock)) return
+  const old = item.stock
+  item.stock = next
+
+  if (cloudEnabled && syncMode.value === '云端' && item.id) {
+    try {
+      await updateInventory(item.id, item)
+      flash('☁️ 库存已更新')
+    } catch (e) {
+      console.error(e)
+      item.stock = old
+      flash('✗ 库存更新失败')
+    }
+  } else {
+    flash('✓ 库存已更新')
+  }
 }
 </script>
 
@@ -254,7 +351,7 @@ function doDelete() {
             <span class="inv-label">总库存</span>
           </div>
           <div class="inv-stat">
-            <span class="inv-num">{{ lineInventory.length }}</span>
+            <span class="inv-num">{{ inventory.length }}</span>
             <span class="inv-label">线材种类</span>
           </div>
           <div class="inv-stat">
@@ -281,16 +378,20 @@ function doDelete() {
 
         <div class="grid-auto">
           <div
-            v-for="item in filteredInventory"
-            :key="item.brand + item.model"
+            v-for="(item, idx) in filteredInventory"
+            :key="item.brand + item.model + idx"
             class="card inv-card"
             :class="{ low: item.stock <= 1 }"
           >
             <div class="inv-head">
               <span class="brand-tag">{{ item.brand }}</span>
-              <span class="inv-stock" :class="{ low: item.stock <= 1 }">
-                {{ item.stock }}<small>{{ item.unit }}</small>
-              </span>
+              <div class="stock-ctrl">
+                <button class="stock-btn" title="减一根" @click="changeStock(item, -1)">−</button>
+                <span class="inv-stock" :class="{ low: item.stock <= 1 }">
+                  {{ item.stock }}<small>{{ item.unit }}</small>
+                </span>
+                <button class="stock-btn" title="加一根" @click="changeStock(item, 1)">+</button>
+              </div>
             </div>
             <div class="inv-model">{{ item.model }}</div>
             <div class="inv-spec">{{ item.spec || '—' }}</div>
@@ -396,7 +497,11 @@ function doDelete() {
         <div class="table-toolbar">
           <span class="tb-count">
             共 {{ filteredRecords.length }} 条记录
-            <span v-if="hasLocal" class="save-badge" title="数据已保存在这台设备上">
+            <span v-if="syncing" class="save-badge pending">⏳ 同步中…</span>
+            <span v-else-if="syncMode === '云端'" class="save-badge cloud" title="数据已存储在云端数据库">
+              ☁️ 云端同步
+            </span>
+            <span v-else-if="hasLocal" class="save-badge" title="数据已保存在这台设备上">
               💾 本机已保存
             </span>
           </span>
