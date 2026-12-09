@@ -829,9 +829,32 @@ main { flex: 1; }
 /* ---------- 表格工具栏 ---------- */
 .table-toolbar {
   display: flex; align-items: center; justify-content: space-between;
-  gap: 12px; margin-bottom: 12px;
+  gap: 12px; margin-bottom: 12px; flex-wrap: wrap;
 }
-.tb-count { font-size: 0.85rem; color: var(--text-dim); }
+.tb-count {
+  font-size: 0.85rem; color: var(--text-dim);
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.save-badge {
+  font-size: 0.72rem;
+  padding: 2px 8px;
+  color: var(--accent-2);
+  background: rgba(56, 224, 176, 0.10);
+  border: 1px solid rgba(56, 224, 176, 0.36);
+  white-space: nowrap;
+}
+.tb-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.btn-ghost-sm {
+  font-family: var(--font-cn); font-weight: 600;
+  font-size: 0.8rem;
+  padding: 7px 12px;
+  cursor: pointer;
+  color: var(--text-dim);
+  background: transparent;
+  border: 2px solid var(--line);
+  transition: color .15s, border-color .15s;
+}
+.btn-ghost-sm:hover { color: var(--text); border-color: var(--line-lit); }
 .btn-add {
   font-family: var(--font-cn); font-weight: 700;
   font-size: 0.86rem;
@@ -844,6 +867,30 @@ main { flex: 1; }
   transition: transform .08s steps(1);
 }
 .btn-add:hover { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 rgba(0,0,0,.4); }
+
+/* ---------- 保存提示 toast ---------- */
+.save-snack {
+  position: fixed;
+  left: 50%;
+  bottom: 32px;
+  transform: translateX(-50%);
+  z-index: 300;
+  font-family: var(--font-cn);
+  font-weight: 700;
+  font-size: 0.86rem;
+  padding: 10px 20px;
+  color: #0e0f16;
+  background: var(--accent-2);
+  border: 2px solid #0e0f16;
+  box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.snack-enter-active, .snack-leave-active { transition: opacity .2s, transform .2s; }
+.snack-enter-from, .snack-leave-to {
+  opacity: 0;
+  transform: translateX(-50%) translateY(10px);
+}
 
 /* ---------- 行内操作按钮 ---------- */
 .actions { white-space: nowrap; }

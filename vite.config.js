@@ -17,7 +17,7 @@ export default defineConfig({
     open: true, // 启动开发服务器后自动打开浏览器
     // 忽略编辑器/工具产生的临时目录，避免文件监听报 EBUSY 导致服务崩溃
     watch: {
-      ignored: ['**/.debug/**', '**/*.tmpdir/**', '**/*.tmp'],
+      ignored: ['**/.debug/**', '**/*.tmpdir/**', '**/*.tmp', '**/.testprofile/**'],
     },
   },
 })

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { profile, gear, matches } from '@/data/badminton'
 import { lineInventory } from '@/data/inventory'
 import {
@@ -9,6 +9,7 @@ import {
   BRAND_OPTIONS,
   LINE_BRAND_OPTIONS,
 } from '@/data/stringing'
+import { loadRecords, saveRecords, clearRecords, hasLocalData, exportRecords } from '@/utils/storage'
 
 // ---------- 球线库存 ----------
 const inventoryTotal = computed(() =>
@@ -26,7 +27,60 @@ const filteredInventory = computed(() =>
 const stockPercent = (item) => Math.round(((Number(item.stock) || 0) / maxStock.value) * 100)
 
 // 转成响应式，支持页面内增删改
+// 优先使用本地保存的数据，没有则用 src/data/stringing.js 的默认数据
 const records = reactive(rawRecords.map((r) => ({ ...r })))
+
+// ---------- 本地持久化 ----------
+const savedSnack = ref('')          // 保存提示文字
+const hasLocal = ref(false)         // 是否有本地修改
+let snackTimer = null
+let loading = true                  // 初始加载期间不保存
+
+function flash(msg) {
+  savedSnack.value = msg
+  clearTimeout(snackTimer)
+  snackTimer = setTimeout(() => (savedSnack.value = ''), 2200)
+}
+
+// 每次 records 变化就存到本地
+watch(
+  records,
+  (val) => {
+    if (loading) return
+    if (saveRecords(JSON.parse(JSON.stringify(val)))) {
+      hasLocal.value = true
+      flash('✓ 已保存到本机')
+    } else {
+      flash('✗ 保存失败')
+    }
+  },
+  { deep: true }
+)
+
+onMounted(() => {
+  const saved = loadRecords()
+  if (saved && saved.length) {
+    records.splice(0, records.length, ...saved)
+    hasLocal.value = true
+  }
+  // 等这一轮渲染完成再开启保存监听
+  setTimeout(() => (loading = false), 0)
+})
+
+// 恢复默认数据
+function resetToDefault() {
+  if (!confirm('确定要丢弃本地修改，恢复成项目里的原始数据吗？\n\n（当前 56 条会被覆盖）')) return
+  clearRecords()
+  records.splice(0, records.length, ...rawRecords.map((r) => ({ ...r })))
+  hasLocal.value = false
+  flash('已恢复默认数据')
+}
+
+// 导出备份
+function doExport() {
+  exportRecords(JSON.parse(JSON.stringify(records)))
+  flash('已导出 JSON 备份')
+}
 
 // 球拍主人：留空表示自己的球拍
 const SELF = '自己'
@@ -340,8 +394,17 @@ function doDelete() {
         </div>
 
         <div class="table-toolbar">
-          <span class="tb-count">共 {{ filteredRecords.length }} 条记录</span>
-          <button class="btn-add" @click="openAdd">＋ 新增记录</button>
+          <span class="tb-count">
+            共 {{ filteredRecords.length }} 条记录
+            <span v-if="hasLocal" class="save-badge" title="数据已保存在这台设备上">
+              💾 本机已保存
+            </span>
+          </span>
+          <div class="tb-actions">
+            <button class="btn-ghost-sm" @click="doExport" title="导出 JSON 备份">⬇ 备份</button>
+            <button v-if="hasLocal" class="btn-ghost-sm" @click="resetToDefault" title="丢弃本地修改">↺ 恢复默认</button>
+            <button class="btn-add" @click="openAdd">＋ 新增记录</button>
+          </div>
         </div>
 
         <div class="table-wrap">
@@ -455,6 +518,11 @@ function doDelete() {
         </div>
       </div>
     </div>
+
+    <!-- 保存提示 toast -->
+    <transition name="snack">
+      <div v-if="savedSnack" class="save-snack">{{ savedSnack }}</div>
+    </transition>
 
     <section class="section">
       <div class="container">
