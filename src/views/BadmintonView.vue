@@ -632,9 +632,8 @@ async function changeStock(item, delta) {
     <section class="section">
       <div class="container">
         <div class="tip-box">
-          💡 页面上的修改只保存在当前页面，刷新后会还原。
-          要永久保存，请把数据同步到 <code>src/data/stringing.js</code>。
-          <code>owner</code> 字段填球拍主人名字，留空就是自己的球拍。
+          ☁️ 数据已接入云端数据库：修改、新增、删除都会实时同步，任何设备打开都能看到。
+          备份可用上方「⬇ 备份」导出 JSON；<code>owner</code> 填球拍主人名字，留空归到「自己」。
         </div>
       </div>
     </section>
