@@ -166,13 +166,33 @@ const filterOptions = computed(() => ['全部', ...methodStats.value.map((s) => 
 const currentOwner = ref('全部')
 const ownerTabs = computed(() => ['全部', ...owners.value.map((o) => o.name)])
 
-const filteredRecords = computed(() =>
-  records.filter((r) => {
+// 日期排序键：'12.7' → '12.07'，'忘了' → null（沉底）
+function dateKey(d) {
+  if (!d || d === '忘了') return null
+  return d.split('.').map((s) => s.padStart(2, '0')).join('.')
+}
+
+// 排序规则：忘了沉底 → 日期新的在前 → 同日按 id 降序（后加的在前）
+function sortRecords(list) {
+  return [...list].sort((a, b) => {
+    const ka = dateKey(a.date)
+    const kb = dateKey(b.date)
+    if (ka === null && kb === null) return (b.id || 0) - (a.id || 0)
+    if (ka === null) return 1
+    if (kb === null) return -1
+    if (ka !== kb) return ka < kb ? 1 : -1
+    return (b.id || 0) - (a.id || 0)
+  })
+}
+
+const filteredRecords = computed(() => {
+  const list = records.filter((r) => {
     const methodOk = currentFilter.value === '全部' || (r.method || '未记录') === currentFilter.value
     const ownerOk = currentOwner.value === '全部' || ownerOf(r) === currentOwner.value
     return methodOk && ownerOk
   })
-)
+  return sortRecords(list)
+})
 
 // ---------- 编辑 / 删除 ----------
 const editing = ref(null)      // 正在编辑的副本
