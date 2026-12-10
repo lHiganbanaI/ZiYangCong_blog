@@ -1,28 +1,72 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { profile, matches } from '@/data/badminton'
-import { stringingRecords } from '@/data/stringing'
+import { stringingRecords as staticRecords } from '@/data/stringing'
+import { lineInventory as staticInventory } from '@/data/inventory'
 import { team, schedule } from '@/data/idv'
 import { groups } from '@/data/files'
+import { cloudEnabled, fetchStringing, fetchInventory } from '@/utils/cloud'
 
 /* ============================================================
-   首页数据（全部从 src/data 汇总，改数据首页自动更新）
+   首页数据：优先云端，云端不可用时回退静态数据
    ============================================================ */
 
-// ---------- 拉线统计 ----------
-const totalStringing = stringingRecords.length
-const racketCount = new Set(stringingRecords.map((r) => r.racket)).size
-const latestStringing = stringingRecords.slice(0, 3)
+const cloudRecords = ref(null)     // 云端拉线记录
+const cloudInventory = ref(null)   // 云端库存
 
-// 客户数量（有 owner 的不同客户名，不含自己的球拍）
-const customerCount = new Set(
-  stringingRecords.map((r) => (r.owner || '').trim()).filter(Boolean)
-).size
+onMounted(async () => {
+  if (cloudEnabled) {
+    try {
+      const [rows, inv] = await Promise.all([fetchStringing(), fetchInventory()])
+      if (rows.length) cloudRecords.value = rows
+      if (inv.length) cloudInventory.value = inv
+    } catch (e) {
+      console.warn('[home] 云端加载失败，使用静态数据', e)
+    }
+  }
+})
+
+// 日期排序键：'12.7' → '12.07'，'忘了' → null（沉底）
+function dateKey(d) {
+  if (!d || d === '忘了') return null
+  return d.split('.').map((s) => s.padStart(2, '0')).join('.')
+}
+function sortRecords(list) {
+  return [...list].sort((a, b) => {
+    const ka = dateKey(a.date)
+    const kb = dateKey(b.date)
+    if (ka === null && kb === null) return (b.id || 0) - (a.id || 0)
+    if (ka === null) return 1
+    if (kb === null) return -1
+    if (ka !== kb) return ka < kb ? 1 : -1
+    return (b.id || 0) - (a.id || 0)
+  })
+}
+
+// 生效的数据源
+const S = computed(() => cloudRecords.value || staticRecords)
+const sortedRecords = computed(() => sortRecords(S.value))
+
+// ---------- 拉线统计 ----------
+const totalStringing = computed(() => S.value.length)
+const racketCount = computed(() => new Set(S.value.map((r) => r.racket)).size)
+const latestStringing = computed(() => sortedRecords.value.slice(0, 3))
+
+// 客户数量（不含紫洋葱自己）
+const customerCount = computed(
+  () => new Set(S.value.map((r) => (r.owner || '').trim()).filter((n) => n && n !== '紫洋葱')).size
+)
 
 const topLine = computed(() => {
   const map = {}
-  stringingRecords.forEach((r) => (map[r.line] = (map[r.line] || 0) + 1))
+  S.value.forEach((r) => (map[r.line] = (map[r.line] || 0) + 1))
   return Object.entries(map).sort((a, b) => b[1] - a[1])[0] || ['—', 0]
+})
+
+// 库存总量
+const inventoryTotal = computed(() => {
+  const inv = cloudInventory.value || staticInventory
+  return inv.reduce((sum, i) => sum + (Number(i.stock) || 0), 0)
 })
 
 // ---------- 文件统计 ----------
@@ -30,7 +74,7 @@ const totalFiles = groups.reduce((n, g) => n + g.files.length, 0)
 
 // ---------- 最新动态（自动汇总） ----------
 const news = computed(() => {
-  const last = latestStringing[0]
+  const last = latestStringing.value[0]
   const owner = (last?.owner || '').trim() || '自己'
   return [
     {
@@ -67,7 +111,7 @@ const news = computed(() => {
 })
 
 // ---------- 三大板块（含内容预览条目） ----------
-const sections = [
+const sections = computed(() => [
   {
     to: '/badminton',
     icon: '🏸',
@@ -77,8 +121,8 @@ const sections = [
     accent: 'acc-green',
     preview: [
       `${profile.stats[0]?.value ?? ''} · 主力球拍`,
-      `${totalStringing} 次拉线 · 经手 ${racketCount} 把拍`,
-      `${customerCount} 位客户 · 库存整理中`,
+      `${totalStringing.value} 次拉线 · 经手 ${racketCount.value} 把拍`,
+      `${customerCount.value} 位客户 · 库存 ${inventoryTotal.value} 根`,
     ],
   },
   {
@@ -107,15 +151,15 @@ const sections = [
       '支持随时添加',
     ],
   },
-]
+])
 
 // ---------- 成就墙 ----------
-const achievements = [
+const achievements = computed(() => [
   { icon: '🏸', title: '首次握拍', desc: '开始了羽毛球生涯', xp: '+50 XP' },
-  { icon: '🧵', title: '线王', desc: `累计拉线 ${totalStringing} 次`, xp: '+420 XP' },
+  { icon: '🧵', title: '线王', desc: `累计拉线 ${totalStringing.value} 次`, xp: '+420 XP' },
   { icon: '🎭', title: '庄园常客', desc: '组建了自己的战队', xp: '+150 XP' },
   { icon: '💾', title: '存档大师', desc: '把文件存进小站', xp: '+80 XP' },
-]
+])
 
 /* ============================================================
    打字机副标题

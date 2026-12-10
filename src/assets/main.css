@@ -646,6 +646,27 @@ main { flex: 1; }
   gap: 8px;
   margin-bottom: 8px;
 }
+.inv-ops { display: flex; gap: 4px; }
+.filter-btn.add {
+  color: var(--accent-2);
+  border-color: rgba(56, 224, 176, 0.45);
+}
+.filter-btn.add:hover {
+  background: rgba(56, 224, 176, 0.12);
+}
+.save-badge.auth {
+  color: #c9a8ff;
+  background: rgba(124, 92, 255, 0.10);
+  border-color: rgba(124, 92, 255, 0.42);
+}
+.btn-ghost-sm.auth-btn { color: var(--accent-2); border-color: rgba(56, 224, 176, 0.4); }
+.login-body { display: block; text-align: left; }
+.login-body label { margin-bottom: 12px; }
+.login-error {
+  color: var(--danger);
+  font-size: 0.82rem;
+  margin-top: 4px;
+}
 .inv-stock {
   font-family: var(--font-cn);
   font-weight: 900;

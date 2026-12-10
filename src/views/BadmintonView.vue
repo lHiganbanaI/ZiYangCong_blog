@@ -17,7 +17,13 @@ import {
   updateStringing,
   deleteStringing,
   fetchInventory,
+  insertInventory,
   updateInventory,
+  deleteInventory,
+  login,
+  logout,
+  fetchMe,
+  getToken,
 } from '@/utils/cloud'
 
 // ---------- 转成响应式，支持页面内增删改 ----------
@@ -32,6 +38,18 @@ const syncing = ref(false)
 const hasLocal = ref(false)
 let snackTimer = null
 let loading = true
+
+// ---------- 管理员登录状态 ----------
+const me = ref(null)               // { phone, username, role } | null
+const loginOpen = ref(false)
+const loginForm = reactive({ phone: '', password: '' })
+const loginBusy = ref(false)
+const loginError = ref('')
+
+// ---------- 库存编辑状态 ----------
+const invEditing = ref(null)       // 正在编辑的库存副本
+const invEditIndex = ref(-1)       // -1 = 新建
+const invConfirmDelete = ref(-1)   // 待删除的库存索引
 
 function flash(msg) {
   savedSnack.value = msg
@@ -77,6 +95,10 @@ onMounted(async () => {
         inventory.splice(0, inventory.length, ...inv)
       }
       syncMode.value = '云端'
+      // 有 token 就拉取当前登录用户（与官网共享登录态）
+      if (getToken()) {
+        fetchMe().then((u) => { me.value = u })
+      }
     } catch (e) {
       console.warn('[cloud] 云端加载失败，回退本地', e)
       flash('⚠ 云端连接失败，使用本机数据')
@@ -112,6 +134,98 @@ function resetToDefault() {
 function doExport() {
   exportRecords(JSON.parse(JSON.stringify(records)))
   flash('已导出 JSON 备份')
+}
+
+// ---------- 管理员登录 ----------
+function openLogin() {
+  loginError.value = ''
+  loginForm.phone = ''
+  loginForm.password = ''
+  loginOpen.value = true
+}
+function closeLogin() {
+  loginOpen.value = false
+  loginError.value = ''
+}
+async function doLogin() {
+  if (!/^1\d{10}$/.test(loginForm.phone || '')) {
+    loginError.value = '请输入 11 位手机号'
+    return
+  }
+  if (!loginForm.password) {
+    loginError.value = '请输入密码'
+    return
+  }
+  loginBusy.value = true
+  loginError.value = ''
+  try {
+    const user = await login(loginForm.phone, loginForm.password)
+    me.value = user
+    closeLogin()
+    flash(`👤 已登录：${user.username || user.phone}（${user.role === 'admin' ? '管理员' : user.role}）`)
+  } catch (e) {
+    loginError.value = e.message || '登录失败'
+  } finally {
+    loginBusy.value = false
+  }
+}
+function doLogout() {
+  logout()
+  me.value = null
+  flash('已退出登录')
+}
+
+// 需要登录才能写：未登录时弹出登录框
+function requireLogin() {
+  if (me.value) return true
+  openLogin()
+  flash('请先登录管理员账号')
+  return false
+}
+
+// ---------- 本机旧数据迁移到云端 ----------
+async function migrateLocalToCloud() {
+  const local = loadRecords()
+  if (!local || !local.length) {
+    flash('本机没有可迁移的数据')
+    return
+  }
+  if (!me.value) {
+    openLogin()
+    flash('请先登录管理员账号再迁移')
+    return
+  }
+  syncing.value = true
+  let added = 0
+  try {
+    for (const r of local) {
+      // 简单去重：云端不存在相同（date+racket+line+owner+tension）的记录才上传
+      const dup = records.some(
+        (x) =>
+          x.date === r.date &&
+          x.racket === r.racket &&
+          x.line === r.line &&
+          (x.owner || '') === (r.owner || '') &&
+          x.tension === r.tension
+      )
+      if (dup) continue
+      await insertStringing(r)
+      added++
+    }
+    if (added) {
+      // 重新拉取云端数据
+      const rows = await fetchStringing()
+      records.splice(0, records.length, ...rows)
+    }
+    clearRecords()
+    hasLocal.value = false
+    flash(added ? `☁️ 已迁移 ${added} 条本机记录到云端` : '本机记录已全部在云端，无需迁移')
+  } catch (e) {
+    console.error(e)
+    flash('✗ 迁移失败：' + (e.message || '').slice(0, 40))
+  } finally {
+    syncing.value = false
+  }
 }
 
 // 球拍主人：留空表示自己的球拍
@@ -158,7 +272,9 @@ const owners = computed(() => {
     .sort((a, b) => b.count - a.count)
 })
 
-const customerCount = computed(() => owners.value.filter((o) => o.name !== SELF).length)
+const customerCount = computed(() =>
+  owners.value.filter((o) => o.name !== SELF && o.name !== '紫洋葱').length
+)
 
 // ---------- 筛选 ----------
 const currentFilter = ref('全部')
@@ -243,6 +359,7 @@ async function saveEdit() {
 
   // 云端模式：直接写数据库
   if (cloudEnabled && syncMode.value === '云端') {
+    if (!requireLogin()) return
     syncing.value = true
     try {
       if (isEdit && data.id) {
@@ -282,6 +399,7 @@ async function doDelete() {
   const target = records[i]
 
   if (cloudEnabled && syncMode.value === '云端' && target?.id) {
+    if (!requireLogin()) { confirmDelete.value = -1; return }
     syncing.value = true
     try {
       await deleteStringing(target.id)
@@ -302,6 +420,7 @@ async function doDelete() {
 
 // ---------- 库存数量调整（云端同步） ----------
 async function changeStock(item, delta) {
+  if (cloudEnabled && syncMode.value === '云端' && item.id && !requireLogin()) return
   const next = Math.max(0, (Number(item.stock) || 0) + delta)
   if (next === Number(item.stock)) return
   const old = item.stock
@@ -319,6 +438,85 @@ async function changeStock(item, delta) {
   } else {
     flash('✓ 库存已更新')
   }
+}
+
+// ---------- 库存增删改 ----------
+function openInvAdd() {
+  invEditIndex.value = -1
+  invEditing.value = { brand: '', model: '', spec: '', stock: 1, unit: '根', note: '' }
+}
+function openInvEdit(item) {
+  invEditIndex.value = inventory.findIndex((x) => x === item)
+  invEditing.value = { ...item }
+}
+function closeInvEdit() {
+  invEditing.value = null
+  invEditIndex.value = -1
+}
+async function saveInvEdit() {
+  if (!invEditing.value) return
+  if (cloudEnabled && syncMode.value === '云端' && !requireLogin()) return
+  const data = { ...invEditing.value }
+  data.stock = Number(data.stock) || 0
+  if (!data.brand || !data.model) {
+    flash('✗ 品牌和型号不能为空')
+    return
+  }
+
+  const isEdit = invEditIndex.value >= 0
+  if (cloudEnabled && syncMode.value === '云端') {
+    syncing.value = true
+    try {
+      if (isEdit && data.id) {
+        const saved = await updateInventory(data.id, data)
+        inventory[invEditIndex.value] = saved
+      } else {
+        const saved = await insertInventory(data)
+        inventory.push(saved)
+      }
+      flash('☁️ 库存已同步')
+      closeInvEdit()
+    } catch (e) {
+      console.error(e)
+      flash('✗ 库存保存失败：' + e.message.slice(0, 40))
+    } finally {
+      syncing.value = false
+    }
+    return
+  }
+  if (isEdit) {
+    inventory[invEditIndex.value] = data
+  } else {
+    inventory.push(data)
+  }
+  flash('✓ 库存已更新')
+  closeInvEdit()
+}
+function askInvDelete(i) {
+  invConfirmDelete.value = i
+}
+async function doInvDelete() {
+  const i = invConfirmDelete.value
+  if (i < 0) return
+  const target = inventory[i]
+  if (cloudEnabled && syncMode.value === '云端' && target?.id) {
+    if (!requireLogin()) { invConfirmDelete.value = -1; return }
+    syncing.value = true
+    try {
+      await deleteInventory(target.id)
+      inventory.splice(i, 1)
+      flash('☁️ 已从云端删除')
+    } catch (e) {
+      console.error(e)
+      flash('✗ 库存删除失败')
+    } finally {
+      syncing.value = false
+    }
+  } else {
+    inventory.splice(i, 1)
+    flash('✓ 已删除')
+  }
+  invConfirmDelete.value = -1
 }
 </script>
 
@@ -394,6 +592,7 @@ async function changeStock(item, delta) {
           >
             {{ b }}
           </button>
+          <button class="filter-btn add" @click="openInvAdd">＋ 新增线材</button>
         </div>
 
         <div class="grid-auto">
@@ -405,16 +604,20 @@ async function changeStock(item, delta) {
           >
             <div class="inv-head">
               <span class="brand-tag">{{ item.brand }}</span>
-              <div class="stock-ctrl">
-                <button class="stock-btn" title="减一根" @click="changeStock(item, -1)">−</button>
-                <span class="inv-stock" :class="{ low: item.stock <= 1 }">
-                  {{ item.stock }}<small>{{ item.unit }}</small>
-                </span>
-                <button class="stock-btn" title="加一根" @click="changeStock(item, 1)">+</button>
+              <div class="inv-ops">
+                <button class="act-btn edit" title="编辑线材" @click="openInvEdit(item)">✎</button>
+                <button class="act-btn del" title="删除线材" @click="askInvDelete(inventory.indexOf(item))">✕</button>
               </div>
             </div>
             <div class="inv-model">{{ item.model }}</div>
             <div class="inv-spec">{{ item.spec || '—' }}</div>
+            <div class="stock-ctrl" style="margin-bottom: 8px">
+              <button class="stock-btn" title="减一根" @click="changeStock(item, -1)">−</button>
+              <span class="inv-stock" :class="{ low: item.stock <= 1 }">
+                {{ item.stock }}<small>{{ item.unit }}</small>
+              </span>
+              <button class="stock-btn" title="加一根" @click="changeStock(item, 1)">+</button>
+            </div>
             <div class="inv-bar"><i :style="{ width: stockPercent(item) + '%' }"></i></div>
             <div class="inv-note">{{ item.note || '' }}</div>
           </div>
@@ -524,10 +727,26 @@ async function changeStock(item, delta) {
             <span v-else-if="hasLocal" class="save-badge" title="数据已保存在这台设备上">
               💾 本机已保存
             </span>
+            <span v-if="me" class="save-badge auth" :title="me.username">
+              👤 {{ me.username || me.phone }}
+            </span>
           </span>
           <div class="tb-actions">
+            <button
+              v-if="syncMode === '云端' && hasLocal && !me"
+              class="btn-ghost-sm"
+              @click="migrateLocalToCloud"
+              title="把以前保存在本机的记录上传到云端"
+            >⬆ 迁移本机数据</button>
             <button class="btn-ghost-sm" @click="doExport" title="导出 JSON 备份">⬇ 备份</button>
-            <button v-if="hasLocal" class="btn-ghost-sm" @click="resetToDefault" title="丢弃本地修改">↺ 恢复默认</button>
+            <button
+              v-if="hasLocal && syncMode !== '云端'"
+              class="btn-ghost-sm"
+              @click="resetToDefault"
+              title="丢弃本地修改"
+            >↺ 恢复默认</button>
+            <button v-if="!me" class="btn-ghost-sm auth-btn" @click="openLogin">🔐 管理员登录</button>
+            <button v-else class="btn-ghost-sm auth-btn" @click="doLogout">退出</button>
             <button class="btn-add" @click="openAdd">＋ 新增记录</button>
           </div>
         </div>
@@ -640,6 +859,73 @@ async function changeStock(item, delta) {
         <div class="modal-foot">
           <button class="btn-cancel" @click="confirmDelete = -1">取消</button>
           <button class="btn-danger" @click="doDelete">删除</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 管理员登录弹窗 -->
+    <div v-if="loginOpen" class="modal-mask" @click.self="closeLogin">
+      <div class="modal modal-sm">
+        <div class="modal-head">
+          <h3>🔐 管理员登录</h3>
+          <button class="modal-close" @click="closeLogin">✕</button>
+        </div>
+        <div class="modal-body login-body">
+          <p class="muted" style="font-size: 0.82rem">
+            使用官网（ivscl-ivsl.cn）的管理员账号登录，登录后才能修改云端数据。
+          </p>
+          <label>手机号<input v-model="loginForm.phone" placeholder="11 位手机号" maxlength="11" /></label>
+          <label>密码<input v-model="loginForm.password" type="password" placeholder="密码" @keyup.enter="doLogin" /></label>
+          <p v-if="loginError" class="login-error">{{ loginError }}</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn-cancel" @click="closeLogin">取消</button>
+          <button class="btn-save" :disabled="loginBusy" @click="doLogin">
+            {{ loginBusy ? '登录中…' : '登录' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 库存编辑弹窗 -->
+    <div v-if="invEditing" class="modal-mask" @click.self="closeInvEdit">
+      <div class="modal">
+        <div class="modal-head">
+          <h3>{{ invEditIndex >= 0 ? '编辑线材' : '新增线材' }}</h3>
+          <button class="modal-close" @click="closeInvEdit">✕</button>
+        </div>
+        <div class="modal-body">
+          <label>品牌
+            <select v-model="invEditing.brand">
+              <option value="">选择品牌</option>
+              <option v-for="b in LINE_BRAND_OPTIONS" :key="b" :value="b">{{ b }}</option>
+            </select>
+          </label>
+          <label>型号<input v-model="invEditing.model" placeholder="如 bg80 / js63" /></label>
+          <label>规格<input v-model="invEditing.spec" placeholder="如 0.63mm（可空）" /></label>
+          <label>数量<input v-model.number="invEditing.stock" type="number" min="0" /></label>
+          <label>单位<input v-model="invEditing.unit" placeholder="根" /></label>
+          <label>备注<input v-model="invEditing.note" placeholder="可空" /></label>
+        </div>
+        <div class="modal-foot">
+          <button class="btn-cancel" @click="closeInvEdit">取消</button>
+          <button class="btn-save" @click="saveInvEdit">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 库存删除确认 -->
+    <div v-if="invConfirmDelete >= 0" class="modal-mask" @click.self="invConfirmDelete = -1">
+      <div class="modal modal-sm">
+        <div class="modal-body center">
+          <p>确定要删除这条线材吗？</p>
+          <p class="muted" v-if="inventory[invConfirmDelete]">
+            {{ inventory[invConfirmDelete].brand }} · {{ inventory[invConfirmDelete].model }}
+          </p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn-cancel" @click="invConfirmDelete = -1">取消</button>
+          <button class="btn-danger" @click="doInvDelete">删除</button>
         </div>
       </div>
     </div>
